@@ -1,0 +1,9 @@
+{
+  "appId": "com.aswany.catsafe",
+  "appName": "احمي القطة",
+  "webDir": "www",
+  "android": { "backgroundColor": "#8fd0ff" },
+  "plugins": {
+    "CapacitorUpdater": { "autoUpdate": false, "resetWhenUpdate": true, "appReadyTimeout": 15000 }
+  }
+}

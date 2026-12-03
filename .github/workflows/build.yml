@@ -1,0 +1,97 @@
+# كل ما ترفع تعديل على main:
+# 1) بيبني نسخة الويب (للآيفون + التحديث التلقائي) ويرفعها على GitHub Pages
+# 2) بيبني ملف APK للأندرويد ويحطه على نفس الموقع
+name: Build & Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stamp version
+        run: |
+          V="${{ github.run_number }}"
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          BASE="https://${OWNER}.github.io/${{ github.event.repository.name }}/"
+          echo "{\"version\":\"$V\"}" > www/version.json
+          echo "window.REMOTE_BASE = '$BASE';" > www/config.js
+          sed -i "s/__BUILD__/$V/" www/sw.js
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Web site + update bundle
+        run: |
+          mkdir -p site
+          cp -r www/* site/
+          cp download.html site/download.html
+          (cd www && zip -qr ../site/bundle.zip .)
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+
+      - name: Android project
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx capacitor-assets generate --android || echo "icons skipped"
+          sed -i 's/<activity/<activity android:screenOrientation="portrait"/' android/app/src/main/AndroidManifest.xml
+          sed -i "s/versionCode 1$/versionCode ${VERSION}/; s/versionName \"1.0\"/versionName \"1.${VERSION}\"/" android/app/build.gradle
+          npx cap sync android
+
+      - name: Build APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          if [ -n "$KEYSTORE_B64" ]; then
+            ./gradlew assembleRelease --no-daemon -q
+            echo "$KEYSTORE_B64" | base64 -d > ../release.jks
+            BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+            "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk ../aligned.apk
+            "$BT/apksigner" sign --ks ../release.jks --ks-key-alias doggo --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out ../site/CatSafe.apk ../aligned.apk
+            rm -f ../release.jks
+          else
+            echo "::warning::مفيش KEYSTORE_B64 في الـ Secrets — هيتعمل APK بتوقيع مؤقت"
+            ./gradlew assembleDebug --no-daemon -q
+            cp app/build/outputs/apk/debug/app-debug.apk ../site/CatSafe.apk
+          fi
+
+      - uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

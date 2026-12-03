@@ -1,0 +1,18 @@
+{
+  "name": "cat-safe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "احمي القطة — لعبة رسم: ارسم خط يحمي القطة من النحل",
+  "scripts": {
+    "serve": "npx --yes http-server www -p 8080 -c-1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.3.7",
+    "@capacitor/core": "^8.3.7",
+    "@capgo/capacitor-updater": "^8.54.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^8.3.7"
+  }
+}
