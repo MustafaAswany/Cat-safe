@@ -2,7 +2,7 @@
 // رقم البناء بيتغير مع كل رفع على GitHub، فالمتصفح بيلاحظ إن في نسخة جديدة.
 const CACHE = 'cat-safe-__BUILD__';
 const FILES = ['./', 'index.html', 'matter.min.js', 'config.js', 'levels.js', 'game.js', 'update.js', 'version.json',
-  'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
+  'boot.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

@@ -1,24 +1,38 @@
 /* احمي القطة — Cat Safe
-   لعبة رسم: ارسم خط واحد يحمي القطة من النحل لمدة 10 ثواني. */
-(() => {
+   لعبة رسم: ارسم خط واحد يحمي القطة من النحل لمدة 10 ثواني.
+   ملف واحد بيشتغل في التطبيق وجوه Indigo Bitrix Notifier:
+   CatSafeGame.mount(host, options) → { destroy, load, phase, idle, renderIcon, setSpeed }
+   options: t(ar,en) للغة · sound · volume · onWin(level, stars) · version · store {load, save} */
+(function (root) {
   'use strict';
-  const { Engine, Bodies, Body, Composite, Events, Query, Vector } = Matter;
+  function mount(host, options) {
+  const opt = options || {};
+  const T_ = (ar, en) => (opt.t ? opt.t(ar, en) : ar);
+  const { Engine, Bodies, Body, Composite, Events, Query, Vector } = root.Matter;
+  const LEVELS = root.CAT_SAFE_LEVELS;
   const W = 720, H = 1280, HUD = 150, SURVIVE = 10, T = 16, STEP = 1000 / 60;
-  const cvs = document.getElementById('c');
+  const doc = host.ownerDocument || document;
+  const cvs = doc.createElement('canvas');
+  cvs.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none';
+  host.appendChild(cvs);
   let ctx = cvs.getContext('2d');
+  const cleanup = [];
+  const on = (target, ev, fn, o) => { target.addEventListener(ev, fn, o); cleanup.push(() => target.removeEventListener(ev, fn, o)); };
+  let dead = false, raf = 0, speed = 1;
   const FONT = 'system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif';
 
   // ---------- شاشة ومقاس ----------
   let scale = 1, offX = 0, offY = 0;
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    cvs.width = Math.round(innerWidth * dpr);
-    cvs.height = Math.round(innerHeight * dpr);
+    const bw = host.clientWidth || innerWidth, bh = host.clientHeight || innerHeight;
+    cvs.width = Math.max(1, Math.round(bw * dpr));
+    cvs.height = Math.max(1, Math.round(bh * dpr));
     scale = Math.min(cvs.width / W, cvs.height / H);
     offX = (cvs.width - W * scale) / 2;
     offY = cvs.height - H * scale; // العالم ملزوق تحت، والمساحة الزيادة سما فوق
   }
-  addEventListener('resize', resize);
+  if (root.ResizeObserver) { const ro = new ResizeObserver(resize); ro.observe(host); cleanup.push(() => ro.disconnect()); } else on(root, 'resize', resize);
   resize();
   const toWorld = (e) => {
     const r = cvs.getBoundingClientRect();
@@ -29,15 +43,22 @@
 
   // ---------- حفظ التقدم ----------
   const KEY = 'catSafe.v1';
+  const store = opt.store || {
+    load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } },
+    save(d) { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) { /* اللعبة شغالة من غيره */ } },
+  };
   const save = { stars: [], sound: true };
-  try { Object.assign(save, JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) {}
-  const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) {} };
+  Object.assign(save, store.load() || {});
+  if (opt.sound === false) save.sound = false;
+  const VOL = opt.volume == null ? 1 : opt.volume;
+  const persist = () => store.save(save);
   const isUnlocked = (i) => i === 0 || (save.stars[i - 1] || 0) > 0;
 
   // ---------- صوت (متولد بالكود، من غير ملفات) ----------
   let ac = null, buzz = null;
   function audio() {
-    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+    if (dead) return null;
+    if (!ac) { try { ac = new (root.AudioContext || root.webkitAudioContext)(); } catch (e) { return null; } }
     if (ac.state === 'suspended') ac.resume();
     return ac;
   }
@@ -46,7 +67,7 @@
     const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
     o.type = type; o.frequency.setValueAtTime(f, t);
     if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(Math.max(0.0002, vol * VOL), t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.05);
   }
   function noise(dur, vol = 0.4) {
@@ -54,7 +75,7 @@
     const n = Math.floor(a.sampleRate * dur), buf = a.createBuffer(1, n, a.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
     const s = a.createBufferSource(), g = a.createGain(), f = a.createBiquadFilter();
-    f.type = 'lowpass'; f.frequency.value = 900; g.gain.value = vol;
+    f.type = 'lowpass'; f.frequency.value = 900; g.gain.value = vol * VOL;
     s.buffer = buf; s.connect(f).connect(g).connect(a.destination); s.start();
   }
   const sfx = {
@@ -75,7 +96,7 @@
     o.connect(g).connect(a.destination); o.start(); lfo.start();
     buzz = { o, g, lfo };
   }
-  function buzzLevel(v) { if (buzz) buzz.g.gain.setTargetAtTime(Math.min(0.05, v), ac.currentTime, 0.1); }
+  function buzzLevel(v) { if (buzz) buzz.g.gain.setTargetAtTime(Math.min(0.05, v) * VOL, ac.currentTime, 0.1); }
   function buzzStop() { if (!buzz) return; const b = buzz; buzz = null; b.g.gain.setTargetAtTime(0, ac.currentTime, 0.05); setTimeout(() => { try { b.o.stop(); b.lfo.stop(); } catch (e) {} }, 300); }
 
   // ---------- حالة اللعبة ----------
@@ -85,8 +106,8 @@
   let pets = [], solids = [], walls = [], crates = [], spikes = [], water = [], lava = [], bombs = [], rocks = [], hives = [], bees = [], fx = [];
   let pts = [], drawing = false, inkUsed = 0, timer = SURVIVE, runT = 0, endT = 0, stars = 0, loseWhy = '', victim = null, clock = 0;
   let buttons = [];
-  let version = 'dev';
-  fetch('version.json', { cache: 'no-store' }).then(r => r.json()).then(v => { version = String(v.version); }).catch(() => {});
+  let version = opt.version || '';
+  if (!opt.version && /^https?:/.test(location.protocol)) fetch('version.json', { cache: 'no-store' }).then(r => r.json()).then(v => { version = String(v.version); }).catch(() => {});
 
   function loadLevel(i) {
     li = i; lvl = LEVELS[i];
@@ -112,10 +133,10 @@
     screen = 'play';
   }
 
-  const root = (b) => b.parent || b;
+  const rootOf = (b) => b.parent || b;
   function onHit(e) {
     for (const p of e.pairs) {
-      const a = root(p.bodyA), b = root(p.bodyB);
+      const a = rootOf(p.bodyA), b = rootOf(p.bodyB);
       if (a.label === 'bee' && b.label !== 'cat') a.plugin.touch = 6;
       if (b.label === 'bee' && a.label !== 'cat') b.plugin.touch = 6;
       if (phase !== 'run') continue;
@@ -139,6 +160,7 @@
     stars = f <= 0.4 ? 3 : f <= 0.7 ? 2 : 1;
     save.stars[li] = Math.max(save.stars[li] || 0, stars); persist();
     sfx.win(); setTimeout(sfx.meow, 500); buzzStop();
+    if (opt.onWin) { try { opt.onWin(li + 1, stars); } catch (e) { /* شغل البرنامج اللي شايل اللعبة */ } }
   }
 
   // ---------- القنابل ----------
@@ -277,7 +299,7 @@
   }
 
   // ---------- إدخال ----------
-  cvs.addEventListener('pointerdown', (e) => {
+  on(cvs, 'pointerdown', (e) => {
     e.preventDefault(); audio();
     const p = toWorld(e);
     for (let i = buttons.length - 1; i >= 0; i--) {
@@ -289,18 +311,18 @@
     }
     if (screen === 'play' && phase === 'draw') { try { cvs.setPointerCapture(e.pointerId); } catch (er) {} startStroke(p); }
   });
-  cvs.addEventListener('pointermove', (e) => { if (drawing) { e.preventDefault(); extendStroke(toWorld(e)); } });
+  on(cvs, 'pointermove', (e) => { if (drawing) { e.preventDefault(); extendStroke(toWorld(e)); } });
   const up = () => { if (drawing) endStroke(); };
-  cvs.addEventListener('pointerup', up);
-  cvs.addEventListener('pointercancel', up);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) buzzStop(); else if (screen === 'play' && phase === 'run') buzzStart(); });
+  on(cvs, 'pointerup', up);
+  on(cvs, 'pointercancel', up);
+  on(doc, 'visibilitychange', () => { if (doc.hidden) buzzStop(); else if (screen === 'play' && phase === 'run') buzzStart(); });
 
   // ---------- رسم الشاشة ----------
   function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
   function ell(x, y, rx, ry, rot = 0) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); }
   function text(s, x, y, size, color = '#fff', align = 'center', weight = 800, stroke) {
     ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
-    ctx.direction = /[؀-ۿ]/.test(s) ? 'rtl' : 'ltr';
+    ctx.direction = /[\u0600-\u06FF]/.test(s) ? 'rtl' : 'ltr';
     if (stroke) { ctx.lineWidth = size * 0.18; ctx.strokeStyle = stroke; ctx.lineJoin = 'round'; ctx.strokeText(s, x, y); }
     ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.direction = 'ltr';
   }
@@ -548,7 +570,7 @@
     // HUD
     iconBtn(20, 24, 'back', () => { buzzStop(); screen = 'levels'; });
     iconBtn(W - 108, 24, 'restart', () => { buzzStop(); loadLevel(li); });
-    text(`مستوى ${li + 1}`, W / 2, 52, 44, '#fff', 'center', 900, 'rgba(0,0,0,.35)');
+    text(T_(`مستوى ${li + 1}`, `Level ${li + 1}`), W / 2, 52, 44, '#fff', 'center', 900, 'rgba(0,0,0,.35)');
     const left = Math.max(0, 1 - inkUsed / lvl.ink);
     ctx.fillStyle = 'rgba(0,0,0,.25)'; rr(W / 2 - 170, 92, 340, 26, 13); ctx.fill();
     ctx.fillStyle = left > 0.6 ? '#ffd23f' : left > 0.3 ? '#ffa23f' : '#ff5f5f'; rr(W / 2 - 166, 96, Math.max(0, 332 * left), 18, 9); ctx.fill();
@@ -556,13 +578,13 @@
     if (phase === 'run' || (phase === 'lost' && runT > 0)) text(String(Math.ceil(timer)), W / 2, 200, 92, '#fff', 'center', 900, 'rgba(0,0,0,.35)');
     if (phase === 'draw') {
       if (lvl.tip) {
-        text(lvl.tip, W / 2, 200, 32, '#fff', 'center', 800, 'rgba(0,0,0,.45)');
+        text(T_(lvl.tip, lvl.tipEn || lvl.tip), W / 2, 200, 32, '#fff', 'center', 800, 'rgba(0,0,0,.45)');
         if (li === 0 && !drawing) {
           const p = pets[0], k = (clock % 2) / 2, a = Math.PI * (1.1 + k * 0.8);
           ctx.fillStyle = 'rgba(255,255,255,.9)'; ell(p.position.x + Math.cos(a) * 110, p.position.y + 20 + Math.sin(a) * 110, 18, 18); ctx.fill();
           ctx.strokeStyle = '#2b2b3a'; ctx.lineWidth = 4; ctx.stroke();
         }
-      } else text('ارسم خط واحد', W / 2, 200, 32, 'rgba(255,255,255,.95)', 'center', 800, 'rgba(0,0,0,.3)');
+      } else text(T_('ارسم خط واحد', 'Draw one line'), W / 2, 200, 32, 'rgba(255,255,255,.95)', 'center', 800, 'rgba(0,0,0,.3)');
     }
     if (phase === 'won' && endT > 0.9) panelWin();
     if (phase === 'lost' && endT > 1.3) panelLose();
@@ -579,31 +601,33 @@
   function panelWin() {
     const y = panel(600);
     const last = li === LEVELS.length - 1;
-    text(last ? 'خلّصت كل المستويات!' : (pets.length > 1 ? 'برافو! القطط في أمان' : 'برافو! القطة في أمان'), W / 2, y + 70, 42, '#2d7d32', 'center', 900);
+    text(last ? T_('خلّصت كل المستويات!', 'All levels done!') : (pets.length > 1 ? T_('برافو! القطط في أمان', 'The cats are safe!') : T_('برافو! القطة في أمان', 'The cat is safe!')), W / 2, y + 70, 42, '#2d7d32', 'center', 900);
     const k = Math.min(3, Math.floor((endT - 0.9) / 0.3));
     if (k > shownStars && shownStars < stars) { shownStars = k; if (shownStars <= stars) sfx.star(shownStars); }
     for (let i = 0; i < 3; i++) star(W / 2 + (i - 1) * 130, y + 190 - (i === 1 ? 20 : 0), i === 1 ? 62 : 52, i < Math.min(stars, k));
     drawCatAt(W / 2, y + 320, 0, 'happy', 0, 1.3);
-    if (!last) button(W / 2 - 200, y + 400, 400, 96, 'المستوى اللي بعده', () => { shownStars = 0; loadLevel(li + 1); }, '#4caf50', 38);
-    button(W / 2 - 200, y + (last ? 400 : 505), 190, 76, 'إعادة', () => { shownStars = 0; loadLevel(li); }, '#4a90e2', 32);
-    button(W / 2 + 10, y + (last ? 400 : 505), 190, 76, 'المستويات', () => { shownStars = 0; screen = 'levels'; }, '#ffb020', 32);
+    if (!last) button(W / 2 - 200, y + 400, 400, 96, T_('المستوى اللي بعده', 'Next level'), () => { shownStars = 0; loadLevel(li + 1); }, '#4caf50', 38);
+    button(W / 2 - 200, y + (last ? 400 : 505), 190, 76, T_('إعادة', 'Replay'), () => { shownStars = 0; loadLevel(li); }, '#4a90e2', 32);
+    button(W / 2 + 10, y + (last ? 400 : 505), 190, 76, T_('المستويات', 'Levels'), () => { shownStars = 0; screen = 'levels'; }, '#ffb020', 32);
   }
   function panelLose() {
     const y = panel(520);
-    const msg = { sting: 'النحل لسع القطة!', spike: 'القطة وقعت على الشوك!', water: 'القطة وقعت في المية!', lava: 'القطة وقعت في الحمم!',
-      fall: 'القطة وقعت!', bomb: 'القنبلة فرقعت جنب القطة!', rock: 'الصخرة خبطت القطة!' }[loseWhy] || 'حاول تاني';
+    const m = { sting: ['النحل لسع القطة!', 'A bee stung the cat!'], spike: ['القطة وقعت على الشوك!', 'The cat hit the spikes!'], water: ['القطة وقعت في المية!', 'The cat fell in the water!'],
+      lava: ['القطة وقعت في الحمم!', 'The cat fell in the lava!'], fall: ['القطة وقعت!', 'The cat fell!'], bomb: ['القنبلة فرقعت جنب القطة!', 'The bomb went off by the cat!'],
+      rock: ['الصخرة خبطت القطة!', 'The rock hit the cat!'] }[loseWhy] || ['حاول تاني', 'Try again'];
+    const msg = T_(m[0], m[1]);
     text(msg, W / 2, y + 80, 42, '#c62828', 'center', 900);
     drawCatAt(W / 2, y + 220, 0, 'hurt', 0, 1.5);
-    button(W / 2 - 200, y + 310, 400, 96, 'حاول تاني', () => loadLevel(li), '#4caf50', 40);
-    button(W / 2 - 200, y + 420, 400, 76, 'المستويات', () => { screen = 'levels'; }, '#ffb020', 32);
+    button(W / 2 - 200, y + 310, 400, 96, T_('حاول تاني', 'Try again'), () => loadLevel(li), '#4caf50', 40);
+    button(W / 2 - 200, y + 420, 400, 76, T_('المستويات', 'Levels'), () => { screen = 'levels'; }, '#ffb020', 32);
   }
 
   function drawMenu() {
     clouds();
     ctx.fillStyle = '#9b6a3c'; ctx.fillRect(-400, 1120, W + 800, 400);
     ctx.fillStyle = '#4caf50'; ctx.fillRect(-400, 1110, W + 800, 22);
-    text('احمي القطة', W / 2, 250, 104, '#fff', 'center', 900, '#e0702f');
-    text('CAT SAFE', W / 2, 345, 44, '#fff6d0', 'center', 900, 'rgba(0,0,0,.25)');
+    text(T_('احمي القطة', 'Cat Safe'), W / 2, 250, 104, '#fff', 'center', 900, '#e0702f');
+    if (T_('a', 'b') === 'a') text('CAT SAFE', W / 2, 345, 44, '#fff6d0', 'center', 900, 'rgba(0,0,0,.25)');
     const cx = W / 2, cy = 720;
     drawCatAt(cx, cy + 60, 0, 'idle', 0, 2.6);
     ctx.lineCap = 'round'; ctx.strokeStyle = '#2b2b3a'; ctx.lineWidth = T;
@@ -612,11 +636,11 @@
       const a = clock * 1.3 + i * 0.9, r = 240 + Math.sin(clock * 2 + i) * 20;
       drawBee({ position: { x: cx + Math.cos(a) * r * 0.9, y: cy - 60 + Math.sin(a) * r * 0.45 - 80 }, velocity: { x: -Math.sin(a), y: Math.cos(a) * 0.5 }, plugin: { seed: i } });
     }
-    button(W / 2 - 180, 960, 360, 120, 'العب', () => { screen = 'levels'; }, '#4caf50', 60);
+    button(W / 2 - 180, 960, 360, 120, T_('العب', 'Play'), () => { screen = 'levels'; }, '#4caf50', 60);
     iconBtn(W - 108, 24, 'sound', () => { save.sound = !save.sound; persist(); if (!save.sound) buzzStop(); });
     const total = save.stars.reduce((a, b) => a + (b || 0), 0);
     text(`★ ${total} / ${LEVELS.length * 3}`, 40, 68, 36, '#fff', 'left', 900, 'rgba(0,0,0,.3)');
-    text(`v${version}`, W / 2, 1220, 24, 'rgba(255,255,255,.75)');
+    if (version) text(`v${version}`, W / 2, 1220, 24, 'rgba(255,255,255,.75)');
   }
   // شاشة المستويات بتسكرول لو المستويات كتير
   let lvScroll = 0, lvDrag = null;
@@ -644,17 +668,17 @@
     const g = ctx.createLinearGradient(0, 0, 0, HUD); g.addColorStop(0, 'rgba(143,208,255,1)'); g.addColorStop(1, 'rgba(143,208,255,0)');
     ctx.fillStyle = g; ctx.fillRect(-offX / scale, -offY / scale, cvs.width / scale, offY / scale + HUD);
     iconBtn(20, 24, 'back', () => { screen = 'menu'; });
-    text('المستويات', W / 2, 70, 56, '#fff', 'center', 900, 'rgba(0,0,0,.3)');
+    text(T_('المستويات', 'Levels'), W / 2, 70, 56, '#fff', 'center', 900, 'rgba(0,0,0,.3)');
   }
-  cvs.addEventListener('pointerdown', (e) => { if (screen === 'levels') lvDrag = { y: toWorld(e).y, s: lvScroll, moved: false }; }, true);
-  cvs.addEventListener('pointermove', (e) => {
+  on(cvs, 'pointerdown', (e) => { if (screen === 'levels') lvDrag = { y: toWorld(e).y, s: lvScroll, moved: false }; }, true);
+  on(cvs, 'pointermove', (e) => {
     if (screen !== 'levels' || !lvDrag || !(e.buttons || e.pointerType === 'touch')) return;
     const dy = toWorld(e).y - lvDrag.y;
     if (Math.abs(dy) > 12) lvDrag.moved = true;
     lvScroll = Math.max(0, Math.min(lvMax(), lvDrag.s - dy));
   });
-  addEventListener('pointerup', () => { const d = lvDrag; lvDrag = null; if (screen === 'levels' && d && d.btn && !d.moved) { sfx.tap(); d.btn.fn(); } });
-  cvs.addEventListener('wheel', (e) => { if (screen === 'levels') lvScroll = Math.max(0, Math.min(lvMax(), lvScroll + e.deltaY)); }, { passive: true });
+  on(doc, 'pointerup', () => { const d = lvDrag; lvDrag = null; if (screen === 'levels' && d && d.btn && !d.moved) { sfx.tap(); d.btn.fn(); } });
+  on(cvs, 'wheel', (e) => { if (screen === 'levels') lvScroll = Math.max(0, Math.min(lvMax(), lvScroll + e.deltaY)); }, { passive: true });
 
   function render() {
     buttons = [];
@@ -664,26 +688,33 @@
     if (screen === 'menu') drawMenu();
     else if (screen === 'levels') drawLevels();
     else drawPlay();
-    if (window.__updateReady && screen !== 'play') text('في تحديث جديد — بيتطبق دلوقتي…', W / 2, 1180, 26, '#fff', 'center', 800, 'rgba(0,0,0,.4)');
+    if (root.__updateReady && screen !== 'play') text(T_('في تحديث جديد — بيتطبق دلوقتي…', 'Updating to the new version…'), W / 2, 1180, 26, '#fff', 'center', 800, 'rgba(0,0,0,.4)');
   }
 
   let last = performance.now(), acc = 0;
   function frame(now) {
-    acc += Math.min(100, now - last) * (window.DG ? DG.speed : 1); last = now;
+    if (dead) return;
+    acc += Math.min(100, now - last) * speed; last = now;
     while (acc >= STEP) { step(STEP / 1000); acc -= STEP; }
     render();
-    requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+  raf = requestAnimationFrame(frame);
 
   // للمحدّث والاختبار
-  window.DG = {
-    speed: 1,
+  return {
+    destroy() {
+      dead = true; cancelAnimationFrame(raf); buzzStop();
+      cleanup.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
+      if (ac) { try { ac.close(); } catch (e) { /* ignore */ } }
+      cvs.remove();
+    },
+    setSpeed: (v) => { speed = v; },
     load: (i) => loadLevel(i),
     phase: () => phase + (phase === 'lost' ? ':' + loseWhy : ''),
     idle: () => screen !== 'play' || (phase === 'draw' && !drawing && pts.length === 0) || phase === 'won' || phase === 'lost',
     renderIcon(size, pad = 0) {
-      const c = document.createElement('canvas'); c.width = c.height = size;
+      const c = doc.createElement('canvas'); c.width = c.height = size;
       const k = c.getContext('2d'), saved = ctx, savedClock = clock; ctx = k; clock = 0.5;
       const g = k.createLinearGradient(0, 0, 0, size); g.addColorStop(0, '#8fd0ff'); g.addColorStop(1, '#ffe6f1');
       k.fillStyle = g; k.fillRect(0, 0, size, size);
@@ -698,4 +729,6 @@
       return c.toDataURL('image/png');
     },
   };
-})();
+  }
+  root.CatSafeGame = { mount };
+})(typeof window !== 'undefined' ? window : globalThis);
